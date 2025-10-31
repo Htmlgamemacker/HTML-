@@ -1,0 +1,292 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<title>東方風弾幕ゲーム</title>
+<style>
+body { margin:0; overflow:hidden; background:black; color:white; font-family:sans-serif; }
+canvas { display:block; margin:0 auto; background:black; }
+#menu { position:absolute; top:20px; left:20px; }
+button { margin-right:10px; }
+</style>
+</head>
+<body>
+<div id="menu">
+  <span>難易度:</span>
+  <button onclick="startGame('easy')">Easy</button>
+  <button onclick="startGame('normal')">Normal</button>
+  <button onclick="startGame('hard')">Hard</button>
+  <button onclick="powerUpPlayer()">Pキーでパワーアップ</button>
+</div>
+<canvas id="gameCanvas"></canvas>
+<script>
+const canvas=document.getElementById('gameCanvas');
+const ctx=canvas.getContext('2d');
+canvas.width=480; canvas.height=640;
+
+let keys={};
+document.addEventListener('keydown',e=>keys[e.key]=true);
+document.addEventListener('keyup',e=>keys[e.key]=false);
+
+let bullets=[], enemyBullets=[], enemies=[], bosses=[], items=[];
+let score=0,lives=3,bombs=3,gameOver=false,difficulty='normal';
+let enemySpeed=1,enemyShootInterval=50,bgOffset=0;
+
+const player={x:canvas.width/2, y:canvas.height-50, speed:5, shootCooldown:0, invincible:0, power:1, maxPower:3};
+const hitRadius=1;
+const grazeRadius=10;
+
+// パーティクル（爆発）
+let particles=[];
+
+// グレイズ文字
+let grazeTexts=[];
+
+// 背景アニメ
+function drawBackground(){
+  bgOffset+=1;
+  if(bgOffset>canvas.height) bgOffset=0;
+  let gradient=ctx.createLinearGradient(0,bgOffset-canvas.height,0,bgOffset);
+  gradient.addColorStop(0,'#001F3F'); gradient.addColorStop(1,'#003366');
+  ctx.fillStyle=gradient;
+  ctx.fillRect(0,bgOffset-canvas.height,canvas.width,canvas.height);
+  ctx.fillRect(0,bgOffset,canvas.width,canvas.height);
+}
+
+// 自機描画
+function drawPlayer(){
+  if(player.invincible>0 && player.invincible%6<3) return;
+  ctx.fillStyle='cyan';
+  ctx.beginPath();
+  ctx.moveTo(player.x,player.y-12);
+  ctx.lineTo(player.x-8,player.y+12);
+  ctx.lineTo(player.x+8,player.y+12);
+  ctx.closePath(); ctx.fill();
+  if(keys['Shift']){
+    ctx.fillStyle='white';
+    ctx.beginPath(); ctx.arc(player.x,player.y,hitRadius,0,Math.PI*2); ctx.fill();
+  }
+}
+
+// 星形描画
+function drawStar(x,y,r,points,color){
+  ctx.fillStyle=color;
+  ctx.beginPath();
+  for(let i=0;i<points*2;i++){
+    let angle=(i*Math.PI)/points;
+    let rad=(i%2===0)? r:r/2;
+    ctx.lineTo(x+Math.cos(angle)*rad, y+Math.sin(angle)*rad);
+  }
+  ctx.closePath(); ctx.fill();
+}
+
+// 弾描画
+function drawBullet(b){
+  ctx.fillStyle=b.color;
+  ctx.beginPath(); ctx.arc(b.x,b.y,b.radius,0,Math.PI*2); ctx.fill();
+}
+
+// パーティクル
+function spawnParticles(x,y,color,count=10){
+  for(let i=0;i<count;i++){
+    particles.push({x,y,dx:(Math.random()-0.5)*4,dy:(Math.random()-0.5)*4,alpha:1,color});
+  }
+}
+function updateParticles(){
+  particles.forEach((p,i)=>{
+    p.x+=p.dx; p.y+=p.dy; p.alpha-=0.05;
+    if(p.alpha<=0) particles.splice(i,1);
+  });
+}
+function drawParticles(){
+  particles.forEach(p=>{
+    ctx.fillStyle=`rgba(${p.color},${p.alpha})`;
+    ctx.beginPath();
+    ctx.arc(p.x,p.y,3,0,Math.PI*2); ctx.fill();
+  });
+}
+
+// グレイズ文字
+function spawnGrazeText(x,y,text='+1'){ grazeTexts.push({x,y,text,alpha:1,dy:-0.5}); }
+function updateGrazeTexts(){
+  grazeTexts.forEach((t,i)=>{
+    t.y+=t.dy; t.alpha-=0.05; if(t.alpha<=0) grazeTexts.splice(i,1);
+  });
+}
+function drawGrazeTexts(){
+  grazeTexts.forEach(t=>{
+    ctx.fillStyle=`rgba(255,255,0,${t.alpha})`;
+    ctx.font='16px Arial';
+    ctx.fillText(t.text,t.x,t.y);
+  });
+}
+
+// アイテム
+function spawnItem(x,y,type){ items.push({x,y,type,dy:1}); }
+function updateItems(){
+  items.forEach((it,i)=>{
+    it.y+=it.dy;
+    if(Math.hypot(player.x-it.x,player.y-it.y)<10){
+      if(it.type=='power'){ if(player.power<player.maxPower) player.power++; }
+      if(it.type=='score'){ score+=100; }
+      items.splice(i,1);
+    }
+    if(it.y>canvas.height+10) items.splice(i,1);
+  });
+}
+function drawItems(){
+  items.forEach(it=>{
+    ctx.fillStyle=it.type=='power'?'lime':'yellow';
+    ctx.beginPath(); ctx.arc(it.x,it.y,6,0,Math.PI*2); ctx.fill();
+  });
+}
+
+// パワーアップキー
+function powerUpPlayer(){ if(player.power<player.maxPower) player.power++; }
+
+// ゲーム開始
+function startGame(diff){
+  difficulty=diff;
+  switch(diff){
+    case 'easy': enemySpeed=0.8; enemyShootInterval=80; lives=5; bombs=5; break;
+    case 'normal': enemySpeed=1; enemyShootInterval=50; lives=3; bombs=3; break;
+    case 'hard': enemySpeed=1.5; enemyShootInterval=30; lives=2; bombs=2; break;
+  }
+  bullets=[]; enemyBullets=[]; enemies=[]; bosses=[]; items=[]; score=0; gameOver=false;
+  player.x=canvas.width/2; player.y=canvas.height-50; player.invincible=0; player.power=1;
+  particles=[]; grazeTexts=[];
+  requestAnimationFrame(loop);
+}
+
+// 弾生成
+function spawnPlayerBullet(){
+  for(let i=0;i<player.power;i++){
+    let offset = (i-(player.power-1)/2)*6;
+    bullets.push({x:player.x+offset,y:player.y-10,radius:5,speed:8});
+  }
+}
+
+// ボム使用（ver12：演出付き）
+function spawnBomb(){
+  if(bombs>0){
+    bombs--;
+    // 敵弾全消去 + 弾消失パーティクル
+    enemyBullets.forEach(b=>{
+      spawnParticles(b.x,b.y,'255,0,255',5);
+    });
+    enemyBullets=[];
+
+    // 画面フラッシュ用パーティクル（中央放射）
+    for(let i=0;i<50;i++){
+      particles.push({
+        x:canvas.width/2,
+        y:canvas.height/2,
+        dx:(Math.random()-0.5)*10,
+        dy:(Math.random()-0.5)*10,
+        alpha:1,
+        color:'255,0,255'
+      });
+    }
+
+    // 白フラッシュ演出
+    let flashAlpha=0.8;
+    const flashInterval=setInterval(()=>{
+      ctx.fillStyle=`rgba(255,255,255,${flashAlpha})`;
+      ctx.fillRect(0,0,canvas.width,canvas.height);
+      flashAlpha-=0.1;
+      if(flashAlpha<=0) clearInterval(flashInterval);
+    },30);
+  }
+}
+
+function spawnEnemy(){ const x=Math.random()*(canvas.width-40)+20; const y=-20; enemies.push({x,y,shootTimer:0}); }
+function spawnBoss(hp=500){ bosses.push({x:canvas.width/2,y:80,shootTimer:0,hp:hp,state:0,stateTimer:0}); }
+function spawnEnemyBullet(x,y,angle,speed=3,color='orange',radius=5){ enemyBullets.push({x,y,dx:speed*Math.cos(angle),dy:speed*Math.sin(angle),radius,color}); }
+
+// 更新
+function update(){
+  if(gameOver) return;
+
+  let currentSpeed=keys['Shift']?player.speed/2:player.speed;
+  if(keys['ArrowLeft']&&player.x>10) player.x-=currentSpeed;
+  if(keys['ArrowRight']&&player.x<canvas.width-10) player.x+=currentSpeed;
+  if(keys['ArrowUp']&&player.y>10) player.y-=currentSpeed;
+  if(keys['ArrowDown']&&player.y<canvas.height-10) player.y+=currentSpeed;
+  if(keys['z']&&player.shootCooldown<=0){ spawnPlayerBullet(); player.shootCooldown=10; }
+  if(player.shootCooldown>0) player.shootCooldown--;
+  if(keys['x']) spawnBomb();
+  if(player.invincible>0) player.invincible--;
+
+  bullets.forEach((b,i)=>{ b.y-=b.speed; if(b.y<-10) bullets.splice(i,1); });
+
+  if(Math.random()<0.02) spawnEnemy();
+
+  enemies.forEach((e,ei)=>{
+    e.y+=enemySpeed; e.shootTimer++;
+    if(e.shootTimer%enemyShootInterval==0){
+      let dx=player.x-e.x, dy=player.y-e.y;
+      let angle=Math.atan2(dy,dx);
+      spawnEnemyBullet(e.x,e.y,angle,2,'pink',5);
+    }
+    if(e.y>canvas.height+20) enemies.splice(ei,1);
+  });
+
+  if(score>=1000 && bosses.length==0) spawnBoss(500);
+  if(score>=3000 && bosses.length==0) spawnBoss(700);
+
+  bosses.forEach(b=>{
+    b.shootTimer++; b.stateTimer++;
+    if(b.stateTimer%50==0){
+      for(let i=0;i<6;i++){
+        let angle=i*Math.PI/3 + b.shootTimer*0.05;
+        spawnEnemyBullet(b.x,b.y,angle,3,'red',5);
+      }
+    }
+  });
+
+  enemyBullets.forEach((b,i)=>{
+    b.x+=b.dx; b.y+=b.dy;
+    let dist=Math.hypot(player.x-b.x,player.y-b.y);
+    if(player.invincible<=0 && dist<hitRadius+b.radius){ enemyBullets.splice(i,1); lives--; player.invincible=60; spawnParticles(player.x,player.y,'0,255,255',15); if(lives<=0) gameOver=true; }
+    else if(dist<grazeRadius){ score++; spawnGrazeText(b.x,b.y); }
+    if(b.y>canvas.height+10) enemyBullets.splice(i,1);
+  });
+
+  bullets.forEach((b,bi)=>{
+    enemies.forEach((e,ei)=>{
+      if(Math.hypot(b.x-e.x,b.y-e.y)<15){ bullets.splice(bi,1); enemies.splice(ei,1); score+=100; spawnParticles(e.x,e.y,'255,192,203',10); if(Math.random()<0.3) spawnItem(e.x,e.y,'score'); if(Math.random()<0.1) spawnItem(e.x,e.y,'power'); }
+    });
+    bosses.forEach((boss)=>{
+      if(Math.hypot(b.x-boss.x,b.y-boss.y)<30){ bullets.splice(bi,1); boss.hp-=5; spawnParticles(boss.x,boss.y,'255,0,0',8); if(boss.hp<=0){ score+=1000; bosses.splice(bosses.indexOf(boss),1); } }
+    });
+  });
+
+  updateParticles(); updateGrazeTexts(); updateItems();
+}
+
+// 描画
+function draw(){
+  drawBackground(); drawPlayer();
+  bullets.forEach(drawBullet);
+  enemies.forEach(e=>drawStar(e.x,e.y,10,5,'pink'));
+  bosses.forEach(b=>{
+    drawStar(b.x,b.y,25,5,'red'); 
+    ctx.fillStyle='red'; ctx.fillRect(b.x-50,b.y-40,100*b.hp/500,5);
+    ctx.strokeStyle='white'; ctx.strokeRect(b.x-50,b.y-40,100,5);
+  });
+  enemyBullets.forEach(drawBullet);
+  drawParticles(); drawGrazeTexts(); drawItems();
+
+  for(let i=0;i<lives;i++){ ctx.fillStyle='cyan'; ctx.fillRect(canvas.width-30-i*25,10,20,20); }
+  for(let i=0;i<bombs;i++){ ctx.fillStyle='magenta'; ctx.fillRect(canvas.width-30-i*25,40,20,20); }
+  ctx.fillStyle='white'; ctx.font='18px Arial'; ctx.fillText('Score: '+score,canvas.width-150,70);
+  ctx.fillText('Power: '+player.power,canvas.width-150,90);
+
+  if(gameOver){ ctx.fillStyle='yellow'; ctx.font='40px Arial'; ctx.fillText('GAME OVER',canvas.width/2-120,canvas.height/2); }
+}
+
+// ループ
+function loop(){ update(); draw(); if(!gameOver) requestAnimationFrame(loop); }
+</script>
+</body>
+</html>
